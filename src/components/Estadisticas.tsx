@@ -1,5 +1,5 @@
 /* eslint-disable react-hooks/set-state-in-effect */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
 import * as XLSX from 'xlsx'
@@ -46,6 +46,41 @@ type RegistroEstadistica = {
   }[]
 }
 
+
+type Periodo = { inicio: string; fin: string }
+
+const categoriasSexo = [
+  'Hombre',
+  'Mujer',
+  'No binario',
+  'Prefiero no decirlo',
+  'Otro',
+  'No especificado',
+]
+
+function resumirPersonas(registros: RegistroEstadistica[]) {
+  const personasContadas = new Set<number>()
+  const conteoPorSexo = new Map<string, number>()
+
+  for (const { id_persona, personas } of registros) {
+    if (personasContadas.has(id_persona)) continue
+
+    personasContadas.add(id_persona)
+    const sexo = personas.sexo.trim()
+    const categoria = categoriasSexo.includes(sexo) ? sexo : 'No especificado'
+    conteoPorSexo.set(categoria, (conteoPorSexo.get(categoria) ?? 0) + 1)
+  }
+
+  const personasUnicas = personasContadas.size
+  const distribucionSexo = categoriasSexo.map((categoria) => {
+    const cantidad = conteoPorSexo.get(categoria) ?? 0
+    const porcentaje = personasUnicas ? (cantidad / personasUnicas) * 100 : 0
+
+    return { categoria, cantidad, porcentaje }
+  })
+
+  return { personasUnicas, distribucionSexo }
+}
 
 type ConteoTipo = {
   nombre: string
@@ -122,8 +157,7 @@ function Estadisticas({
   onVolver,
 }: EstadisticasProps) {
 
-  const trimestreActual =
-    obtenerTrimestreActual()
+  const [periodoInicial] = useState(obtenerTrimestreActual)
 
 
   // ========================================================
@@ -132,12 +166,12 @@ function Estadisticas({
 
   const [fechaInicio, setFechaInicio] =
     useState(
-      trimestreActual.inicio
+      periodoInicial.inicio
     )
 
   const [fechaFin, setFechaFin] =
     useState(
-      trimestreActual.fin
+      periodoInicial.fin
     )
 
 
@@ -145,34 +179,14 @@ function Estadisticas({
   // RESULTADOS
   // ========================================================
 
-  const [
-    registros,
-    setRegistros,
-  ] = useState<
-    RegistroEstadistica[]
-  >([])
+  const [resultado, setResultado] = useState<{
+    periodo: Periodo
+    registros: RegistroEstadistica[]
+  } | null>(null)
 
-
-  const [
-    totalAtenciones,
-    setTotalAtenciones,
-  ] = useState(0)
-
-
-  const [
-    hombres,
-    setHombres,
-  ] = useState(0)
-
-
-  const [
-    mujeres,
-    setMujeres,
-  ] = useState(0)
-
-
-  
-
+  const periodoConsultado = resultado?.periodo
+  const registros = resultado?.registros ?? []
+  const totalAtenciones = registros.length
 
   const [
     porTipo,
@@ -198,11 +212,14 @@ function Estadisticas({
   // CARGAR ESTADÍSTICAS
   // ========================================================
 
-  async function cargarEstadisticas() {
+  const consultaEnCurso = useRef(false)
+
+  const cargarEstadisticas = useCallback(async (periodo: Periodo) => {
+    if (consultaEnCurso.current) return
 
     if (
-      !fechaInicio ||
-      !fechaFin
+      !periodo.inicio ||
+      !periodo.fin
     ) {
       setMensaje(
         'Selecciona una fecha inicial y una fecha final.'
@@ -212,8 +229,8 @@ function Estadisticas({
 
 
     if (
-      fechaInicio >
-      fechaFin
+      periodo.inicio >
+      periodo.fin
     ) {
       setMensaje(
         'La fecha inicial no puede ser posterior a la fecha final.'
@@ -222,6 +239,7 @@ function Estadisticas({
     }
 
 
+    consultaEnCurso.current = true
     setCargando(true)
     setMensaje('')
 
@@ -266,12 +284,12 @@ function Estadisticas({
 
         .gte(
           'fecha_atencion',
-          `${fechaInicio}T00:00:00`
+          `${periodo.inicio}T00:00:00`
         )
 
         .lte(
           'fecha_atencion',
-          `${fechaFin}T23:59:59.999`
+          `${periodo.fin}T23:59:59.999`
         )
 
         .order(
@@ -339,62 +357,6 @@ function Estadisticas({
   })
 
 
-      setRegistros(datos)
-
-
-      // ====================================================
-      // TOTAL
-      // ====================================================
-
-      setTotalAtenciones(
-        datos.length
-      )
-
-
-      // ====================================================
-      // HOMBRES
-      // ====================================================
-
-      const totalHombres =
-        datos.filter(
-          (registro) =>
-            registro
-              .personas
-              .sexo ===
-            'Hombre'
-        ).length
-
-
-      setHombres(
-        totalHombres
-      )
-
-
-      // ====================================================
-      // MUJERES
-      // ====================================================
-
-      const totalMujeres =
-        datos.filter(
-          (registro) =>
-            registro
-              .personas
-              .sexo ===
-            'Mujer'
-        ).length
-
-
-      setMujeres(
-        totalMujeres
-      )
-
-
-      // ====================================================
-      // PERSONAS DIFERENTES
-      // ====================================================
-
-
-
       // ====================================================
       // ATENCIONES POR TIPO
       // ====================================================
@@ -447,6 +409,7 @@ function Estadisticas({
           )
 
 
+      setResultado({ periodo, registros: datos })
       setPorTipo(
         arreglo
       )
@@ -486,11 +449,10 @@ function Estadisticas({
     }
 
     finally {
-      setCargando(
-        false
-      )
+      consultaEnCurso.current = false
+      setCargando(false)
     }
-  }
+  }, [])
 
 
   // ========================================================
@@ -498,8 +460,8 @@ function Estadisticas({
   // ========================================================
 
   useEffect(() => {
-    cargarEstadisticas()
-  }, [])
+    void cargarEstadisticas(periodoInicial)
+  }, [cargarEstadisticas, periodoInicial])
 
 
   // ========================================================
@@ -597,80 +559,37 @@ function Estadisticas({
   // EXPORTAR EXCEL
   // ========================================================
 
+  const { personasUnicas, distribucionSexo } = resumirPersonas(registros)
+  const fechasConsultadas = periodoConsultado?.inicio === fechaInicio &&
+    periodoConsultado?.fin === fechaFin
+  const periodoExportable = !cargando && fechasConsultadas && totalAtenciones > 0
+    ? periodoConsultado
+    : undefined
+
+  const resumenIndicadores: {
+    Concepto: string
+    Valor: number
+    'Porcentaje de personas únicas'?: string
+  }[] = [
+    { Concepto: 'Total de atenciones', Valor: totalAtenciones },
+    { Concepto: 'Personas únicas atendidas', Valor: personasUnicas },
+    ...distribucionSexo.map(({ categoria, cantidad, porcentaje }) => ({
+      Concepto: categoria,
+      Valor: cantidad,
+      'Porcentaje de personas únicas': `${porcentaje.toFixed(1)}%`,
+    })),
+    { Concepto: 'Personas canalizadas', Valor: personasCanalizadas },
+    { Concepto: 'Canalizaciones / destinos', Valor: totalDestinosCanalizacion },
+  ]
+
   function exportarExcel() {
-
-    if (
-      registros.length === 0
-    ) {
-      setMensaje(
-        'No hay información para exportar.'
-      )
-      return
-    }
-
-
-    // ------------------------------------------------------
-    // HOJA 1 - RESUMEN
-    // ------------------------------------------------------
+    if (consultaEnCurso.current || !periodoExportable) return
 
     const resumen = [
-      {
-        Concepto:
-          'Periodo inicial',
-
-        Valor:
-          fechaInicio,
-      },
-
-      {
-        Concepto:
-          'Periodo final',
-
-        Valor:
-          fechaFin,
-      },
-
-      {
-        Concepto:
-          'Total de atenciones',
-
-        Valor:
-          totalAtenciones,
-      },
-
-      {
-        Concepto:
-          'Hombres',
-
-        Valor:
-          hombres,
-      },
-
-      {
-        Concepto:
-          'Mujeres',
-
-        Valor:
-          mujeres,
-      },
-
-      {
-        Concepto:
-          'Personas canalizadas',
-
-        Valor:
-          personasCanalizadas,
-      },
-
-      {
-        Concepto:
-          'Canalizaciones / destinos',
-
-        Valor:
-          totalDestinosCanalizacion,
-      },
+      { Concepto: 'Periodo inicial', Valor: periodoExportable.inicio },
+      { Concepto: 'Periodo final', Valor: periodoExportable.fin },
+      ...resumenIndicadores,
     ]
-
 
     const hojaResumen =
       XLSX.utils.json_to_sheet(
@@ -873,7 +792,7 @@ function Estadisticas({
 
     XLSX.writeFile(
       libro,
-      `reporte_atenciones_${fechaInicio}_${fechaFin}.xlsx`
+      `reporte_atenciones_${periodoExportable.inicio}_${periodoExportable.fin}.xlsx`
     )
   }
 
@@ -883,16 +802,7 @@ function Estadisticas({
   // ========================================================
 
   function generarPDF() {
-
-    if (
-      registros.length === 0
-    ) {
-      setMensaje(
-        'No hay información para generar el PDF.'
-      )
-      return
-    }
-
+    if (consultaEnCurso.current || !periodoExportable) return
 
     const doc =
       new jsPDF({
@@ -928,7 +838,7 @@ function Estadisticas({
     )
 
     doc.text(
-      `Periodo: ${fechaInicio} al ${fechaFin}`,
+      `Periodo: ${periodoExportable.inicio} al ${periodoExportable.fin}`,
       margen,
       26
     )
@@ -943,44 +853,12 @@ function Estadisticas({
       {
         startY: 32,
 
-        head: [
-          [
-            'Concepto',
-            'Cantidad',
-          ],
-        ],
-
-        body: [
-          [
-            'Total de atenciones',
-            totalAtenciones,
-          ],
-
-          [
-            'Personas atendidas',
-            personasUnicas,
-          ],
-
-          [
-            'Hombres',
-            hombres,
-          ],
-
-          [
-            'Mujeres',
-            mujeres,
-          ],
-
-          [
-            'Personas canalizadas',
-            personasCanalizadas,
-          ],
-
-          [
-            'Canalizaciones / destinos',
-            totalDestinosCanalizacion,
-          ],
-        ],
+        head: [['Concepto', 'Cantidad', '% de personas únicas']],
+        body: resumenIndicadores.map((indicador) => [
+          indicador.Concepto,
+          indicador.Valor,
+          indicador['Porcentaje de personas únicas'] ?? '',
+        ]),
 
         styles: {
           fontSize: 9,
@@ -1441,7 +1319,7 @@ function Estadisticas({
 
 
     doc.save(
-      `reporte_atenciones_${fechaInicio}_${fechaFin}.pdf`
+      `reporte_atenciones_${periodoExportable.inicio}_${periodoExportable.fin}.pdf`
     )
   }
 
@@ -1465,25 +1343,7 @@ function Estadisticas({
   // DATOS DERIVADOS PARA EL DASHBOARD
   // ========================================================
 
-  const personasUnicas =
-    new Set(
-      registros.map(
-        (registro) => registro.id_persona
-      )
-    ).size
-
-  const totalCanalizaciones =
-    totalDestinosCanalizacion
-
-  const porcentajeHombres =
-    totalAtenciones > 0
-      ? Math.round((hombres / totalAtenciones) * 100)
-      : 0
-
-  const porcentajeMujeres =
-    totalAtenciones > 0
-      ? Math.round((mujeres / totalAtenciones) * 100)
-      : 0
+  const totalCanalizaciones = totalDestinosCanalizacion
 
 
   // ========================================================
@@ -1588,7 +1448,7 @@ function Estadisticas({
           <button
             type="button"
             className="es-primary-button es-consult-button"
-            onClick={cargarEstadisticas}
+            onClick={() => cargarEstadisticas({ inicio: fechaInicio, fin: fechaFin })}
             disabled={cargando}
           >
             {cargando
@@ -1642,12 +1502,14 @@ function Estadisticas({
         <div>
           <h2>Resumen general</h2>
           <p>
-            Indicadores correspondientes al periodo seleccionado.
+            Indicadores del último periodo consultado.
           </p>
         </div>
 
         <span className="es-period-pill">
-          {fechaInicio} → {fechaFin}
+          {periodoConsultado
+            ? `${periodoConsultado.inicio} → ${periodoConsultado.fin}`
+            : 'Sin periodo consultado'}
         </span>
       </div>
 
@@ -1688,44 +1550,6 @@ function Estadisticas({
 
         <article className="es-kpi">
           <div className="es-kpi-top">
-            <span className="es-kpi-icon">♂</span>
-            <span className="es-kpi-label">
-              Hombres
-            </span>
-          </div>
-
-          <div className="es-kpi-value-row">
-            <strong>{hombres}</strong>
-            <span>{porcentajeHombres}%</span>
-          </div>
-
-          <small>
-            Del total de atenciones
-          </small>
-        </article>
-
-
-        <article className="es-kpi">
-          <div className="es-kpi-top">
-            <span className="es-kpi-icon">♀</span>
-            <span className="es-kpi-label">
-              Mujeres
-            </span>
-          </div>
-
-          <div className="es-kpi-value-row">
-            <strong>{mujeres}</strong>
-            <span>{porcentajeMujeres}%</span>
-          </div>
-
-          <small>
-            Del total de atenciones
-          </small>
-        </article>
-
-
-        <article className="es-kpi">
-          <div className="es-kpi-top">
             <span className="es-kpi-icon">↗</span>
             <span className="es-kpi-label">
               Personas canalizadas
@@ -1746,8 +1570,34 @@ function Estadisticas({
 
 
       {/* ==================================================== */}
-      {/* PERSONAS CANALIZADAS */}
+      {/* DISTRIBUCIÓN POR SEXO */}
       {/* ==================================================== */}
+
+      <section className="es-card es-distribution-card">
+        <div className="es-card-heading">
+          <div>
+            <h2>Distribución por sexo</h2>
+            <p>Porcentaje del total de personas únicas atendidas.</p>
+          </div>
+        </div>
+
+        <div className="es-kpi-grid es-distribution-grid">
+          {distribucionSexo.map(({ categoria, cantidad, porcentaje }) => (
+            <article key={categoria} className="es-kpi">
+              <div className="es-kpi-top">
+                <span className="es-kpi-label">{categoria}</span>
+              </div>
+              <div className="es-kpi-value-row">
+                <strong>{cantidad}</strong>
+                <span>{porcentaje.toFixed(1)}%</span>
+              </div>
+              <div className="es-bar-track" aria-hidden="true">
+                <div className="es-bar-fill" style={{ width: `${porcentaje}%` }} />
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
 
       <section className="es-card es-referral-card">
 
@@ -1985,15 +1835,17 @@ function Estadisticas({
           </div>
 
 
+          {periodoConsultado && !fechasConsultadas && (
+            <p>Consulta el nuevo periodo para habilitar las descargas.</p>
+          )}
+
           <div className="es-report-list">
 
             <button
               type="button"
               className="es-report-option"
               onClick={exportarExcel}
-              disabled={
-                registros.length === 0
-              }
+              disabled={!periodoExportable}
             >
               <span className="es-report-icon">
                 X
@@ -2019,9 +1871,7 @@ function Estadisticas({
               type="button"
               className="es-report-option"
               onClick={generarPDF}
-              disabled={
-                registros.length === 0
-              }
+              disabled={!periodoExportable}
             >
               <span className="es-report-icon">
                 PDF
@@ -2360,9 +2210,25 @@ function Estadisticas({
         .es-kpi-grid {
           display: grid;
           grid-template-columns:
-            repeat(5, minmax(0, 1fr));
+            repeat(3, minmax(0, 1fr));
           gap: 13px;
           margin-bottom: 22px;
+        }
+
+        .es-distribution-card {
+          margin-bottom: 22px;
+        }
+
+        .es-distribution-grid {
+          margin-bottom: 0;
+        }
+
+        .es-distribution-grid .es-kpi-label {
+          white-space: normal;
+        }
+
+        .es-distribution-grid .es-bar-track {
+          margin-top: 8px;
         }
 
         .es-kpi {
